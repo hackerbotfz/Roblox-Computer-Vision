@@ -17,9 +17,7 @@ import mediapipe as mp
 import pydirectinput
 
 
-# ---------------------------------------------------------------------------
 # CONSTANTS
-# ---------------------------------------------------------------------------
 
 # Camera device index (0 = default webcam).
 CAMERA_INDEX = 0
@@ -57,9 +55,7 @@ THUMB_IP       = 3
 THUMB_MCP_LM   = 2
 
 
-# ---------------------------------------------------------------------------
 # KEY STATE MANAGER
-# ---------------------------------------------------------------------------
 
 class KeyStateManager:
     """
@@ -98,9 +94,7 @@ class KeyStateManager:
         return frozenset(self._held)
 
 
-# ---------------------------------------------------------------------------
 # PYDIRECTINPUT WRAPPERS
-# ---------------------------------------------------------------------------
 
 def _safe_key_down(key: str) -> None:
     """
@@ -121,9 +115,7 @@ def _safe_key_up(key: str) -> None:
         print(f"[WARN] keyUp failed for '{key}': {exc}")
 
 
-# ---------------------------------------------------------------------------
 # TRACKING PIPELINE: MediaPipe initialisation
-# ---------------------------------------------------------------------------
 
 def build_hand_detector():
     """
@@ -178,9 +170,7 @@ def extract_landmarks(results):
     return [(lm.x, lm.y, lm.z) for lm in lm_list]
 
 
-# ---------------------------------------------------------------------------
 # GESTURE INTERPRETATION LOGIC
-# ---------------------------------------------------------------------------
 
 def _finger_extended(landmarks: list, tip: int, pip: int) -> bool:
     """
@@ -296,9 +286,7 @@ def classify_gesture(landmarks: list) -> set[str]:
     return set()
 
 
-# ---------------------------------------------------------------------------
 # OVERLAY RENDERER
-# ---------------------------------------------------------------------------
 
 _COLOURS = {
     "w":     (0,   200, 0),
@@ -347,9 +335,7 @@ def render_overlay(frame_bgr, landmarks_raw, held_keys: set, fps: float) -> None
                 cv2.FONT_HERSHEY_SIMPLEX, 0.5, (150, 150, 150), 1, cv2.LINE_AA)
 
 
-# ---------------------------------------------------------------------------
 # MAIN LOOP
-# ---------------------------------------------------------------------------
 
 def run() -> None:
     """
@@ -454,9 +440,7 @@ def run() -> None:
         print("Resources freed. Goodbye.")
 
 
-# ---------------------------------------------------------------------------
 # ENTRY POINT
-# ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     run()
