@@ -1,106 +1,100 @@
-"""
-roblox_gesture_control.py
-Hand gesture-to-keyboard controller for Roblox on Windows.
-Uses MediaPipe hand landmarks to classify gestures and pydirectinput
-to inject DirectInput-compatible keystrokes that game engines accept.
-
-Required libraries:
-    pip install opencv-python mediapipe pydirectinput
-
-Python 3.9+ recommended.
-"""
-
 import sys
 import time
+import urllib.request
+from pathlib import Path
+
 import cv2
 import mediapipe as mp
 import pydirectinput
+from mediapipe.tasks import python as mp_python
+from mediapipe.tasks.python import vision as mp_vision
+from mediapipe.tasks.python.components.containers.landmark import NormalizedLandmark
 
-
-# CONSTANTS
-
-# Camera device index (0 = default webcam).
 CAMERA_INDEX = 0
 
-# Resolution sent to the capture device. Lower = faster inference.
 CAPTURE_WIDTH  = 640
 CAPTURE_HEIGHT = 480
 
-# Minimum hand detection/tracking confidence thresholds.
 DETECTION_CONFIDENCE  = 0.75
 TRACKING_CONFIDENCE   = 0.75
+PRESENCE_CONFIDENCE   = 0.75
 
-# How long (seconds) between key-release checks when no hand is present.
 NO_HAND_TIMEOUT = 0.05
 
-# Keys this script is allowed to press. All others are always released.
 CONTROLLED_KEYS = {"w", "a", "s", "d", "space"}
 
-# Landmark indices used by gesture logic (MediaPipe hand model).
-WRIST          = 0
-THUMB_TIP      = 4
-INDEX_TIP      = 8
-INDEX_MCP      = 5
-MIDDLE_TIP     = 12
-MIDDLE_MCP     = 9
-RING_TIP       = 16
-RING_MCP       = 13
-PINKY_TIP      = 20
-PINKY_MCP      = 17
-INDEX_PIP      = 6
-MIDDLE_PIP     = 10
-RING_PIP       = 14
-PINKY_PIP      = 18
-THUMB_IP       = 3
-THUMB_MCP_LM   = 2
+MODEL_PATH = Path(__file__).parent / "hand_landmarker.task"
+MODEL_URL  = (
+    "https://storage.googleapis.com/mediapipe-models/"
+    "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
+)
+
+WRIST        = 0
+THUMB_TIP    = 4
+THUMB_IP     = 3
+THUMB_MCP_LM = 2
+INDEX_TIP    = 8
+INDEX_PIP    = 6
+INDEX_MCP    = 5
+MIDDLE_TIP   = 12
+MIDDLE_PIP   = 10
+MIDDLE_MCP   = 9
+RING_TIP     = 16
+RING_PIP     = 14
+RING_MCP     = 13
+PINKY_TIP    = 20
+PINKY_PIP    = 18
+PINKY_MCP    = 17
+
+
+
+def ensure_model() -> None:
+    if MODEL_PATH.exists():
+        return
+
+    print(f"Model file not found. Downloading from:\n  {MODEL_URL}")
+    print("This is a one-time ~8 MB download...")
+
+    try:
+        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+        print(f"Model saved to: {MODEL_PATH}\n")
+    except Exception as exc:
+        print(f"[ERROR] Failed to download model: {exc}")
+        print("Download it manually and place it next to this script:")
+        print(f"  {MODEL_PATH}")
+        sys.exit(1)
 
 
 # KEY STATE MANAGER
-
 class KeyStateManager:
-    """
-    Tracks which keys are currently held down and provides atomic
-    transitions so a key is never double-pressed or missed on release.
-    """
 
     def __init__(self):
         self._held: set[str] = set()
 
     def transition(self, desired: set[str]) -> None:
-        """
-        Press keys that are newly required; release keys no longer needed.
-        Operates only on CONTROLLED_KEYS to avoid touching unrelated inputs.
-        """
         desired = desired & CONTROLLED_KEYS
         to_release = self._held - desired
         to_press   = desired - self._held
 
         for key in to_release:
             _safe_key_up(key)
-
         for key in to_press:
             _safe_key_down(key)
 
         self._held = desired.copy()
 
     def release_all(self) -> None:
-        """Unconditionally release every key this manager is holding."""
         for key in list(self._held):
             _safe_key_up(key)
         self._held.clear()
 
     @property
-    def held(self) -> set[str]:
+    def held(self) -> frozenset[str]:
         return frozenset(self._held)
 
 
 # PYDIRECTINPUT WRAPPERS
-
 def _safe_key_down(key: str) -> None:
-    """
-    Wraps pydirectinput.keyDown with a try-except so a single bad key
-    name never crashes the whole pipeline.
-    """
     try:
         pydirectinput.keyDown(key)
     except Exception as exc:
@@ -108,35 +102,15 @@ def _safe_key_down(key: str) -> None:
 
 
 def _safe_key_up(key: str) -> None:
-    """Mirror of _safe_key_down for key release."""
     try:
         pydirectinput.keyUp(key)
     except Exception as exc:
         print(f"[WARN] keyUp failed for '{key}': {exc}")
 
 
-# TRACKING PIPELINE: MediaPipe initialisation
-
-def build_hand_detector():
-    """
-    Constructs and returns the MediaPipe Hands solution object.
-    Separated so it can be cleanly closed in a finally block.
-    """
-    hands = mp.solutions.hands.Hands(
-        static_image_mode=False,
-        max_num_hands=1,
-        min_detection_confidence=DETECTION_CONFIDENCE,
-        min_tracking_confidence=TRACKING_CONFIDENCE,
-    )
-    return hands
-
-
+# CAMERA
 def open_camera(index: int) -> cv2.VideoCapture:
-    """
-    Opens the camera and configures resolution. Raises RuntimeError on failure
-    so callers can handle it without inspecting a half-initialised object.
-    """
-    cap = cv2.VideoCapture(index, cv2.CAP_MSMF)   # CAP_MSMF reduces latency on Windows.
+    cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
     if not cap.isOpened():
         raise RuntimeError(f"Cannot open camera at index {index}.")
     cap.set(cv2.CAP_PROP_FRAME_WIDTH,  CAPTURE_WIDTH)
@@ -146,50 +120,47 @@ def open_camera(index: int) -> cv2.VideoCapture:
 
 
 def read_frame(cap: cv2.VideoCapture):
-    """
-    Reads one frame. Returns (frame_rgb, frame_bgr) or (None, None) if the
-    camera dropped the frame. Keeps BGR for display and RGB for MediaPipe.
-    """
     ok, bgr = cap.read()
     if not ok or bgr is None:
         return None, None
-    bgr = cv2.flip(bgr, 1)              # Mirror so left hand is on screen-left.
+    bgr = cv2.flip(bgr, 1)
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     return rgb, bgr
 
 
-def extract_landmarks(results):
-    """
-    Pulls the first detected hand's landmark list out of MediaPipe results.
-    Returns a list of (x, y, z) tuples in normalised [0,1] image coordinates,
-    or None when no hand was found.
-    """
-    if not results.multi_hand_landmarks:
+# MEDIAPIPE TASKS API DETECTOR
+def build_hand_detector():
+    ensure_model()
+
+    base_options = mp_python.BaseOptions(model_asset_path=str(MODEL_PATH))
+    options = mp_vision.HandLandmarkerOptions(
+        base_options=base_options,
+        running_mode=mp_vision.RunningMode.VIDEO,
+        num_hands=1,
+        min_hand_detection_confidence=DETECTION_CONFIDENCE,
+        min_hand_presence_confidence=PRESENCE_CONFIDENCE,
+        min_tracking_confidence=TRACKING_CONFIDENCE,
+    )
+    return mp_vision.HandLandmarker.create_from_options(options)
+
+
+def extract_landmarks(detection_result) -> list | None:
+    if not detection_result.hand_landmarks:
         return None
-    lm_list = results.multi_hand_landmarks[0].landmark
+    lm_list: list[NormalizedLandmark] = detection_result.hand_landmarks[0]
     return [(lm.x, lm.y, lm.z) for lm in lm_list]
 
 
-# GESTURE INTERPRETATION LOGIC
-
+# GESTURE INTERPRETATION
 def _finger_extended(landmarks: list, tip: int, pip: int) -> bool:
-    """
-    A finger is considered extended when its tip y-coordinate is above its
-    PIP joint y-coordinate (smaller y = higher on screen in image space).
-    """
     return landmarks[tip][1] < landmarks[pip][1]
 
 
 def _thumb_extended(landmarks: list) -> bool:
-    """
-    The thumb extends horizontally, so check x-axis separation from MCP.
-    Works for both left and right hands because the image is mirrored.
-    """
     return abs(landmarks[THUMB_TIP][0] - landmarks[THUMB_MCP_LM][0]) > 0.08
 
 
 def _count_extended_fingers(landmarks: list) -> int:
-    """Returns the count of non-thumb fingers that are extended."""
     pairs = [
         (INDEX_TIP,  INDEX_PIP),
         (MIDDLE_TIP, MIDDLE_PIP),
@@ -211,66 +182,28 @@ def _only_index_extended(landmarks: list) -> bool:
     return (
         _finger_extended(landmarks, INDEX_TIP, INDEX_PIP)
         and not _finger_extended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
-        and not _finger_extended(landmarks, RING_TIP, RING_PIP)
-        and not _finger_extended(landmarks, PINKY_TIP, PINKY_PIP)
+        and not _finger_extended(landmarks, RING_TIP,   RING_PIP)
+        and not _finger_extended(landmarks, PINKY_TIP,  PINKY_PIP)
     )
 
 
 def _only_index_and_middle(landmarks: list) -> bool:
     return (
-        _finger_extended(landmarks, INDEX_TIP, INDEX_PIP)
+        _finger_extended(landmarks, INDEX_TIP,  INDEX_PIP)
         and _finger_extended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
-        and not _finger_extended(landmarks, RING_TIP, RING_PIP)
+        and not _finger_extended(landmarks, RING_TIP,  RING_PIP)
         and not _finger_extended(landmarks, PINKY_TIP, PINKY_PIP)
     )
 
 
-def _pinky_only(landmarks: list) -> bool:
-    return (
-        not _finger_extended(landmarks, INDEX_TIP, INDEX_PIP)
-        and not _finger_extended(landmarks, MIDDLE_TIP, MIDDLE_PIP)
-        and not _finger_extended(landmarks, RING_TIP, RING_PIP)
-        and _finger_extended(landmarks, PINKY_TIP, PINKY_PIP)
-    )
-
-
-def _hand_tilt_left(landmarks: list) -> bool:
-    """
-    Detects a leftward wrist tilt by comparing wrist x to index MCP x.
-    A large positive delta means the wrist is to the right of the knuckles
-    (hand tilted left from the player's perspective after mirroring).
-    """
-    wrist_x  = landmarks[WRIST][0]
-    index_x  = landmarks[INDEX_MCP][0]
-    return (index_x - wrist_x) > 0.06
-
-
-def _hand_tilt_right(landmarks: list) -> bool:
-    """Opposite of _hand_tilt_left."""
-    wrist_x = landmarks[WRIST][0]
-    index_x = landmarks[INDEX_MCP][0]
-    return (wrist_x - index_x) > 0.06
-
-
 def classify_gesture(landmarks: list) -> set[str]:
-    """
-    Maps a set of hand landmarks to the set of keys that should be held.
-
-    Gesture table:
-        Open palm (4 fingers up, flat)     -> W  (move forward)
-        Fist (all fingers closed)          -> S  (move backward)
-        Index finger only pointing up      -> A  (strafe left)
-        Index + middle fingers up (peace)  -> D  (strafe right)
-        Thumbs up (fist + thumb extended)  -> Space (jump)
-        Pinky only extended                -> no keys (idle / explicit stop)
-
-    Returns an empty set for any unrecognised gesture so that ambiguous
-    hand shapes do not accidentally hold down stale keys.
-    """
     if _all_fingers_extended(landmarks) and not _thumb_extended(landmarks):
         return {"w"}
 
-    if _all_fingers_closed(landmarks) and not _thumb_extended(landmarks):
+    if _all_fingers_closed(landmarks) and _thumb_extended(landmarks):
+        return {"space"}
+
+    if _all_fingers_closed(landmarks):
         return {"s"}
 
     if _only_index_extended(landmarks):
@@ -279,10 +212,6 @@ def classify_gesture(landmarks: list) -> set[str]:
     if _only_index_and_middle(landmarks):
         return {"d"}
 
-    if _all_fingers_closed(landmarks) and _thumb_extended(landmarks):
-        return {"space"}
-
-    # No confident match: release everything to avoid drifting.
     return set()
 
 
@@ -304,22 +233,49 @@ _GESTURE_LABELS = {
     frozenset({"space"}): "JUMP (Space)",
 }
 
-def render_overlay(frame_bgr, landmarks_raw, held_keys: set, fps: float) -> None:
-    """
-    Draws hand landmarks, the active gesture label, held keys, and FPS
-    directly onto frame_bgr in place (no return value needed).
-    """
-    mp_draw = mp.solutions.drawing_utils
+# Hand connection pairs for drawing (MediaPipe hand topology).
+_HAND_CONNECTIONS = [
+    (0,1),(1,2),(2,3),(3,4),       # thumb
+    (0,5),(5,6),(6,7),(7,8),       # index
+    (0,9),(9,10),(10,11),(11,12),  # middle
+    (0,13),(13,14),(14,15),(15,16),# ring
+    (0,17),(17,18),(18,19),(19,20),# pinky
+    (5,9),(9,13),(13,17),          # palm
+]
 
-    if landmarks_raw:
-        mp_draw.draw_landmarks(
-            frame_bgr,
-            landmarks_raw,
-            mp.solutions.hands.HAND_CONNECTIONS,
-        )
 
-    label = _GESTURE_LABELS.get(frozenset(held_keys), "IDLE")
-    colour = _COLOURS.get(next(iter(held_keys), None), (180, 180, 180))
+def _draw_landmarks_tasks(frame_bgr, hand_landmarks_list: list) -> None:
+    h, w = frame_bgr.shape[:2]
+
+    for hand_landmarks in hand_landmarks_list:
+        # Convert normalised coords to pixel coords.
+        pts = [
+            (int(lm.x * w), int(lm.y * h))
+            for lm in hand_landmarks
+        ]
+
+        # Draw connections first so dots render on top.
+        for a, b in _HAND_CONNECTIONS:
+            cv2.line(frame_bgr, pts[a], pts[b], (0, 200, 100), 2, cv2.LINE_AA)
+
+        # Draw landmark dots.
+        for x, y in pts:
+            cv2.circle(frame_bgr, (x, y), 4, (255, 255, 255), -1, cv2.LINE_AA)
+            cv2.circle(frame_bgr, (x, y), 4, (0, 150, 80),     1, cv2.LINE_AA)
+
+
+def render_overlay(
+    frame_bgr,
+    detection_result,
+    held_keys: frozenset,
+    fps: float,
+) -> None:
+    if detection_result and detection_result.hand_landmarks:
+        _draw_landmarks_tasks(frame_bgr, detection_result.hand_landmarks)
+
+    label  = _GESTURE_LABELS.get(held_keys, "IDLE")
+    first_key = next(iter(held_keys), "")
+    colour = _COLOURS.get(first_key, (180, 180, 180))
 
     cv2.putText(frame_bgr, label, (10, 40),
                 cv2.FONT_HERSHEY_SIMPLEX, 1.0, colour, 2, cv2.LINE_AA)
@@ -338,12 +294,6 @@ def render_overlay(frame_bgr, landmarks_raw, held_keys: set, fps: float) -> None
 # MAIN LOOP
 
 def run() -> None:
-    """
-    Orchestrates the full pipeline:
-        1. Open camera.
-        2. For each frame: detect hand, classify gesture, drive keys.
-        3. On exit (Q key or error): release all keys and free resources.
-    """
     print("Initialising camera...")
     try:
         cap = open_camera(CAMERA_INDEX)
@@ -352,17 +302,14 @@ def run() -> None:
         print("Check that your webcam is connected and not used by another app.")
         sys.exit(1)
 
-    print("Initialising MediaPipe Hands...")
-    detector   = build_hand_detector()
-    key_mgr    = KeyStateManager()
-    mp_hands   = mp.solutions.hands
+    print("Initialising MediaPipe HandLandmarker (Tasks API)...")
+    detector = build_hand_detector()
+    key_mgr  = KeyStateManager()
 
-    # FPS tracking uses a rolling window of frame timestamps.
     frame_times: list[float] = []
     fps = 0.0
+    frame_index = 0  # Tasks VIDEO mode requires a monotonically increasing timestamp.
 
-    # pydirectinput requires a short pause between inputs by default.
-    # Setting it to zero here because we manage timing ourselves.
     pydirectinput.PAUSE = 0.0
 
     print("Running. Show your hand to the webcam.")
@@ -381,29 +328,29 @@ def run() -> None:
                 if consecutive_read_failures >= MAX_READ_FAILURES:
                     print("[ERROR] Camera stopped responding. Exiting.")
                     break
-                # Release keys so the character does not drift during bad reads.
                 key_mgr.release_all()
                 time.sleep(NO_HAND_TIMEOUT)
                 continue
 
             consecutive_read_failures = 0
 
-            # Run MediaPipe inference. Setting writeable=False avoids a copy.
-            rgb.flags.writeable = False
-            results = detector.process(rgb)
-            rgb.flags.writeable = True
+            # Build a MediaPipe Image from the RGB frame.
+            mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
 
-            landmarks = extract_landmarks(results)
+            # detect_for_video requires a timestamp in milliseconds.
+            timestamp_ms = int(time.perf_counter() * 1000)
+            detection_result = detector.detect_for_video(mp_image, timestamp_ms)
+
+            landmarks = extract_landmarks(detection_result)
 
             if landmarks is None:
-                # No hand in frame: release all keys immediately.
                 key_mgr.release_all()
-                desired = set()
+                desired: set[str] = set()
             else:
                 desired = classify_gesture(landmarks)
                 key_mgr.transition(desired)
 
-            # FPS: keep last 30 frame timestamps for a stable rolling average.
+            # Rolling FPS over last 30 frames.
             now = time.perf_counter()
             frame_times.append(now)
             if len(frame_times) > 30:
@@ -411,29 +358,22 @@ def run() -> None:
             if len(frame_times) > 1:
                 fps = (len(frame_times) - 1) / (frame_times[-1] - frame_times[0])
 
-            render_overlay(
-                bgr,
-                results.multi_hand_landmarks[0] if results.multi_hand_landmarks else None,
-                key_mgr.held,
-                fps,
-            )
-
+            assert bgr is not None
+            render_overlay(bgr, detection_result, key_mgr.held, fps)
             cv2.imshow("Roblox Gesture Control", bgr)
 
-            # cv2.waitKey(1) is the standard OpenCV event pump on Windows.
-            # Checking only for Q keeps the loop as tight as possible.
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 print("Q pressed. Exiting.")
                 break
+
+            frame_index += 1
 
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
 
     finally:
-        # Critical: always release keys before closing, even after exceptions.
         key_mgr.release_all()
         print("All keys released.")
-
         detector.close()
         cap.release()
         cv2.destroyAllWindows()
