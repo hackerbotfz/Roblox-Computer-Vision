@@ -1,5 +1,10 @@
 # Roblox Gesture Control
 
+[![CI](https://github.com/hackerbotfz/Roblox-Computer-Vision/actions/workflows/ci.yml/badge.svg)](https://github.com/hackerbotfz/Roblox-Computer-Vision/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+![Lint: ruff](https://img.shields.io/badge/lint-ruff-000000.svg)
+
 Control Roblox movement with hand gestures over a webcam. A camera frame goes
 through MediaPipe's hand-landmarker, a small set of rules turns the 21 detected
 landmarks into a gesture, and the gesture is mapped to keyboard input the game
