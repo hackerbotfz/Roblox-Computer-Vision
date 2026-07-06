@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roblox-gesture-control"
+version = "0.1.0"
+description = "Control Roblox movement with webcam hand gestures using MediaPipe."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "Faiz Lawan" }]
+dependencies = [
+    "opencv-python>=4.8,<5.0",
+    "mediapipe>=0.10.9,<0.11",
+    "PyYAML>=6.0,<7.0",
+    "pydirectinput>=1.0.4,<2.0 ; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0,<9.0", "ruff>=0.5,<1.0", "mypy>=1.8,<2.0", "types-PyYAML>=6.0,<7.0"]
+
+[project.scripts]
+roblox-gesture-control = "roblox_gesture_control.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+roblox_gesture_control = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["roblox_gesture_control"]
+ignore_missing_imports = true
