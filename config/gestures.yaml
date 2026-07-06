@@ -1,0 +1,48 @@
+# Gesture-to-key bindings.
+#
+# Each binding maps a named gesture rule (implemented in
+# src/roblox_gesture_control/gestures.py) to one or more keys. The classifier
+# checks bindings top to bottom and uses the first one that matches, so more
+# specific gestures should come before more general ones (for example, an open
+# palm with the thumb tucked must be checked before a plain fist).
+#
+# Fields:
+#   rule  - name of a registered gesture predicate (required)
+#   keys  - keys held while the gesture is active (required)
+#   label - text shown in the overlay (optional; defaults to the rule name)
+#   color - overlay colour as [B, G, R], 0-255 (optional)
+#
+# To add your own gesture, register a predicate in gestures.py and reference it
+# here by name. See the "Adding new gestures" section of the README.
+
+thresholds:
+  # Minimum horizontal distance (normalised, 0-1) between the thumb tip and its
+  # base for the thumb to count as extended. Raise it if the thumb triggers too
+  # easily, lower it if a clearly extended thumb is missed.
+  thumb_extension: 0.08
+
+bindings:
+  - rule: open_palm
+    keys: [w]
+    label: "FORWARD (W)"
+    color: [0, 200, 0]
+
+  - rule: thumb_only
+    keys: [space]
+    label: "JUMP (Space)"
+    color: [200, 0, 200]
+
+  - rule: fist
+    keys: [s]
+    label: "BACK (S)"
+    color: [0, 0, 200]
+
+  - rule: index_only
+    keys: [a]
+    label: "LEFT (A)"
+    color: [200, 150, 0]
+
+  - rule: index_and_middle
+    keys: [d]
+    label: "RIGHT (D)"
+    color: [0, 150, 200]
