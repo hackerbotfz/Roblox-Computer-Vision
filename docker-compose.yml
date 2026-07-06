@@ -1,0 +1,10 @@
+# Convenience wrappers around the validation image. These do not run the game
+# controller; they check that the project builds, imports, tests and lints.
+services:
+  tests:
+    build: .
+    command: pytest -q
+
+  lint:
+    build: .
+    command: ruff check src tests scripts
